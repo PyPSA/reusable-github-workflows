@@ -72,7 +72,7 @@ jobs:
     outputs:
       legs: ${{ steps.legs.outputs.legs }}
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
       - if: github.event_name == 'pull_request_target'
@@ -112,7 +112,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.build.outputs.legs) }}
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         if: matrix.runner != 'codspeed-macro'
         with:
           egress-policy: audit
@@ -134,7 +134,7 @@ jobs:
           vars-json: ${{ toJSON(vars) }}
           vars-env: ${{ inputs.vars-env }}
           working-directory: ${{ inputs.working-directory }}
-      - uses: CodSpeedHQ/action@78102a468f96d8e0ccb92d0ec49425753fc42062 # v5.6.0
+      - uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
         env:
           BENCHMARK_PATH: ${{ inputs.benchmark-path }}
           PYTEST_ARGS: ${{ inputs.pytest-args }}
@@ -159,7 +159,7 @@ jobs:
       EXTRAS: ${{ inputs.extras }}
       IS_PR: ${{ github.event_name == 'pull_request' }}
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
       - if: github.event_name == 'pull_request_target'
