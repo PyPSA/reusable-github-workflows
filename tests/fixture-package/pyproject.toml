@@ -16,8 +16,10 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov"]
 benchmarks = ["pytest-benchmark"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
 
 [tool.setuptools_scm]
 root = "../.."

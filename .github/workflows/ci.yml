@@ -66,7 +66,9 @@ jobs:
       artifact-suffix: -uv
       matrix: full
       python-versions: '["3.12"]'
-      extras: 'dev, benchmarks'
+      uv-locked: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a bare 'true' as bool
+      groups: dev
+      extras: ''
       coverage: true
 
   test-library-uv-unlocked:
@@ -76,17 +78,23 @@ jobs:
       id-token: write
     with:
       working-directory: tests/fixture-package
-      uv-locked: false
+      uv-locked: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a bare 'false' as bool
+      groups: dev
+      extras: benchmarks
       artifact-suffix: -uv-unlocked
 
-  test-library-pixi:
+  test-library-pixi-add:
     uses: ./.github/workflows/test.yml
     permissions:
       contents: read
       id-token: write
     with:
-      working-directory: tests/fixture-pixi-package
-      artifact-suffix: -pixi
+      working-directory: tests/fixture-package
+      pixi-add: glpk
+      groups: dev
+      extras: ''
+      pytest-args: --require-binary glpsol
+      artifact-suffix: -pixi-add
 
   test-project:
     uses: ./.github/workflows/test.yml
@@ -108,6 +116,8 @@ jobs:
     with:
       mode: compare
       benchmark-path: benchmarks
+      groups: dev
+      extras: benchmarks
       working-directory: tests/fixture-package
 
   link-check:

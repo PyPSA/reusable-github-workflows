@@ -130,18 +130,22 @@ source = { editable = "." }
 benchmarks = [
     { name = "pytest-benchmark" },
 ]
+
+[package.dev-dependencies]
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "pytest", marker = "extra == 'dev'" },
-    { name = "pytest-benchmark", marker = "extra == 'benchmarks'" },
-    { name = "pytest-cov", marker = "extra == 'dev'" },
+requires-dist = [{ name = "pytest-benchmark", marker = "extra == 'benchmarks'" }]
+provides-extras = ["benchmarks"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-cov" },
 ]
-provides-extras = ["dev", "benchmarks"]
 
 [[package]]
 name = "iniconfig"

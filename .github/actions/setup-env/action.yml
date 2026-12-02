@@ -1,29 +1,35 @@
 name: Set up environment
-description: Create the environment and export the run prefix. A repo with a pixi manifest gets its pixi env, any other repo a uv venv. Library mode installs the built wheel into it.
+description: Create the environment and export the run prefix. Library mode installs the built wheel with uv into a uv venv, or into a pixi env with the requested conda packages when pixi-add is set. Project mode uses the repo pixi manifest.
 inputs:
   mode:
-    description: library (install a built wheel into the env) or project (use the env as is). Project mode needs a pixi manifest.
+    description: library (install a built wheel with uv) or project (use the repo pixi env as is, needs a pixi manifest).
     required: true
   python-version:
-    description: Python version of the uv venv. Required for uv repos, unused for pixi repos.
+    description: Library mode only, required. Python version of the env.
+    default: ''
+  pixi-add:
+    description: Library mode only. Space-separated conda specs added to a throwaway pixi env that becomes the install target, e.g. "glpk gurobi::gurobi". Empty installs into a uv venv.
     default: ''
   extras:
-    description: Comma-separated extras installed with the wheel. uv repos only, a pixi env brings its own dependencies.
+    description: Library mode only. Comma or space separated extras installed with the wheel. uv-locked rejects an extra the project does not declare.
     default: dev
+  groups:
+    description: Library mode only. Comma or space separated dependency groups installed with the wheel. Only these groups are installed, uv's default dev group is not.
+    default: ''
   uv-locked:
-    description: uv repos in library mode. Install dependencies from uv.lock with uv sync before the wheel.
-    default: 'true'
+    description: Library mode only. auto, true or false. true installs dependencies from uv.lock and fails on a stale lock, false resolves fresh. auto is true on pull_request events, falling back to false with a notice when uv.lock is missing.
+    default: auto
   cooldown:
-    description: uv repos in library mode without uv-locked. Ignore PyPI releases newer than this age, e.g. 7d. Empty disables.
+    description: Library mode only. Ignore releases newer than this age, e.g. 7d. Empty disables. Locked installs ignore it.
     default: 7d
   wheel-dir:
     description: Directory, relative to working-directory or absolute, that holds exactly one wheel.
     default: dist
   manifest-path:
-    description: pixi manifest, relative to working-directory. Default pixi.toml, else pyproject.toml with a [tool.pixi] table.
+    description: Project mode only. pixi manifest, relative to working-directory. Default pixi.toml, else pyproject.toml.
     default: ''
   pixi-environment:
-    description: pixi environment of pixi repos.
+    description: Project mode only. pixi environment.
     default: default
   pixi-version:
     description: pixi version.
@@ -39,50 +45,49 @@ inputs:
     default: .
 outputs:
   run:
-    description: Command prefix that runs a command inside the environment. Empty for uv repos, whose venv is on PATH.
-    value: ${{ steps.pixi-run.outputs.run }}
-  backend:
-    description: pixi or uv.
-    value: ${{ steps.backend.outputs.backend }}
+    description: Command prefix that runs a command inside the environment. Empty in library mode without pixi-add, whose venv is on PATH.
+    value: ${{ steps.project-run.outputs.run || steps.pixi-env.outputs.run }}
 runs:
   using: composite
   steps:
-    - name: Mode check
-      if: inputs.mode != 'library' && inputs.mode != 'project'
-      shell: bash
-      run: |
-        echo "::error::mode must be library or project" >&2
-        exit 1
-
     - if: inputs.vars-env != ''
       uses: $/.github/actions/vars-env
       with:
         vars-json: ${{ inputs.vars-json }}
         names: ${{ inputs.vars-env }}
 
-    - id: backend
-      uses: $/.github/actions/env-backend
-      with:
-        manifest-path: ${{ inputs.manifest-path }}
-        working-directory: ${{ inputs.working-directory }}
-
     - name: Validate inputs
+      id: validate
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
         MODE: ${{ inputs.mode }}
-        BACKEND: ${{ steps.backend.outputs.backend }}
         PYTHON_VERSION: ${{ inputs.python-version }}
         UV_LOCKED: ${{ inputs.uv-locked }}
         COOLDOWN: ${{ inputs.cooldown }}
+        EVENT_NAME: ${{ github.event_name }}
       run: |
         set -euo pipefail
-        if [ "$MODE" = project ]; then
-          [ "$BACKEND" = pixi ] || { echo "::error::project mode needs pixi.toml or a [tool.pixi] table in pyproject.toml" >&2; exit 1; }
-          exit 0
-        fi
-        [ "$BACKEND" = pixi ] || [ -n "$PYTHON_VERSION" ] || { echo "::error::python-version is required for a uv repo in library mode" >&2; exit 1; }
-        [ "$UV_LOCKED" = true ] || [ "$UV_LOCKED" = false ] || { echo "::error::uv-locked must be true or false, got '$UV_LOCKED'" >&2; exit 1; }
+        [ "$MODE" = library ] || [ "$MODE" = project ] || { echo "::error::mode must be library or project" >&2; exit 1; }
         [[ "$COOLDOWN" =~ ^([0-9]+d)?$ ]] || { echo "::error::cooldown must be empty or a number of days such as 7d, got '$COOLDOWN'" >&2; exit 1; }
+        case "$UV_LOCKED" in
+          true | false) locked="$UV_LOCKED" ;;
+          auto) if [ "$EVENT_NAME" = pull_request ]; then locked=true; else locked=false; fi ;;
+          *) echo "::error::uv-locked must be auto, true or false, got '$UV_LOCKED'" >&2; exit 1 ;;
+        esac
+        if [ "$MODE" = library ]; then
+          [ -n "$PYTHON_VERSION" ] || { echo "::error::python-version is required in library mode" >&2; exit 1; }
+          if [ "$locked" = true ] && [ ! -f uv.lock ]; then
+            if [ "$UV_LOCKED" = auto ]; then
+              echo "::notice::uv-locked is auto but uv.lock is missing, installing without the lock"
+              locked=false
+            else
+              echo "::error::uv-locked is true but uv.lock is missing. Commit one or set uv-locked: false" >&2
+              exit 1
+            fi
+          fi
+        fi
+        echo "locked=$locked" >>"$GITHUB_OUTPUT"
 
     - name: Locate wheel
       id: wheel
@@ -98,87 +103,183 @@ runs:
         [ "${#wheels[@]}" -eq 1 ] || { echo "::error::expected one wheel in $WHEEL_DIR, found ${#wheels[@]}" >&2; exit 1; }
         echo "path=${wheels[0]}" >>"$GITHUB_OUTPUT"
 
+    - name: Resolve project manifest
+      id: project
+      if: inputs.mode == 'project'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MANIFEST_PATH: ${{ inputs.manifest-path }}
+      run: |
+        set -euo pipefail
+        manifest="$MANIFEST_PATH"
+        if [ -z "$manifest" ]; then
+          if [ -f pixi.toml ]; then manifest=pixi.toml; else manifest=pyproject.toml; fi
+        fi
+        [ -f "$manifest" ] || { echo "::error::manifest $manifest not found" >&2; exit 1; }
+        dir=$(cd "$(dirname "$manifest")" && { pwd -W 2>/dev/null || pwd; })
+        echo "manifest=$dir/$(basename "$manifest")" >>"$GITHUB_OUTPUT"
+
     - uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
-      if: steps.backend.outputs.backend == 'pixi'
+      if: inputs.mode == 'project'
       with:
         pixi-version: ${{ inputs.pixi-version }}
-        manifest-path: ${{ steps.backend.outputs.manifest }}
+        manifest-path: ${{ steps.project.outputs.manifest }}
         environments: ${{ inputs.pixi-environment }}
         locked: true
         cache: true
         cache-write: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-    - name: pixi run prefix
-      id: pixi-run
-      if: steps.backend.outputs.backend == 'pixi'
+    - name: Project run prefix
+      id: project-run
+      if: inputs.mode == 'project'
       shell: bash
       env:
-        MANIFEST: ${{ steps.backend.outputs.manifest }}
+        MANIFEST: ${{ steps.project.outputs.manifest }}
         PIXI_ENVIRONMENT: ${{ inputs.pixi-environment }}
-        MODE: ${{ inputs.mode }}
+      run: echo "run=pixi run --manifest-path $MANIFEST -e $PIXI_ENVIRONMENT" >>"$GITHUB_OUTPUT"
+
+    - name: Prepare pixi-add manifest
+      id: pixi-prep
+      if: inputs.mode == 'library' && inputs.pixi-add != ''
+      shell: bash
+      env:
+        PIXI_ADD: ${{ inputs.pixi-add }}
+        COOLDOWN: ${{ inputs.cooldown }}
       run: |
         set -euo pipefail
-        run="pixi run --manifest-path $MANIFEST -e $PIXI_ENVIRONMENT"
-        # --as-is keeps pixi from syncing the env back to the lock file over the installed wheel.
-        [ "$MODE" = project ] || run="$run --as-is"
-        echo "run=$run" >>"$GITHUB_OUTPUT"
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) platform=linux-64 ;;
+          Linux-ARM64) platform=linux-aarch64 ;;
+          macOS-X64) platform=osx-64 ;;
+          macOS-ARM64) platform=osx-arm64 ;;
+          Windows-X64) platform=win-64 ;;
+          Windows-ARM64) platform=win-arm64 ;;
+          *) echo "::error::unsupported runner $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+        temp="${RUNNER_TEMP//\\//}"
+        channels='"conda-forge"'
+        for spec in $PIXI_ADD; do
+          case "$spec" in *::*) channels="$channels, \"${spec%%::*}\"" ;; esac
+        done
+        mkdir -p "$temp/env"
+        printf '[workspace]\nname = "env"\nchannels = [%s]\nplatforms = ["%s"]\n' "$channels" "$platform" >"$temp/env/pixi.toml"
+        [ -z "$COOLDOWN" ] || printf 'exclude-newer = "%s"\n' "$COOLDOWN" >>"$temp/env/pixi.toml"
+        cat "$temp/env/pixi.toml"
+        {
+          echo "PIXI_CACHE_DIR=$temp/pixi-cache"
+          echo "UV_CACHE_DIR=$temp/uv-cache"
+        } >>"$GITHUB_ENV"
+        echo "manifest=$temp/env/pixi.toml" >>"$GITHUB_OUTPUT"
+        echo "cache-tag=$(printf '%s' "$PIXI_ADD" | tr -c 'A-Za-z0-9._:=<>*-' _)" >>"$GITHUB_OUTPUT"
+
+    - uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
+      if: inputs.mode == 'library' && inputs.pixi-add != ''
+      with:
+        pixi-version: ${{ inputs.pixi-version }}
+        run-install: false
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.mode == 'library' && inputs.pixi-add != ''
+      with:
+        path: |
+          ${{ runner.temp }}/pixi-cache
+          ${{ runner.temp }}/uv-cache
+        key: setup-env-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python-version }}-${{ steps.pixi-prep.outputs.cache-tag }}-${{ hashFiles(format('{0}/pyproject.toml', inputs.working-directory)) }}
+        restore-keys: |
+          setup-env-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python-version }}-${{ steps.pixi-prep.outputs.cache-tag }}-
+
+    - name: Create pixi env
+      id: pixi-env
+      if: inputs.mode == 'library' && inputs.pixi-add != ''
+      shell: bash
+      env:
+        MANIFEST: ${{ steps.pixi-prep.outputs.manifest }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+        PIXI_ADD: ${{ inputs.pixi-add }}
+      run: |
+        set -euo pipefail
+        read -ra specs <<<"$PIXI_ADD"
+        pixi add --manifest-path "$MANIFEST" "python=$PYTHON_VERSION.*" ${specs[@]+"${specs[@]}"}
+        echo "run=pixi run --manifest-path $MANIFEST" >>"$GITHUB_OUTPUT"
 
     - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
       if: inputs.mode == 'library'
       with:
-        python-version: ${{ steps.backend.outputs.backend == 'uv' && inputs.python-version || '' }}
-        enable-cache: ${{ steps.backend.outputs.backend == 'uv' }}
+        python-version: ${{ inputs.pixi-add == '' && inputs.python-version || '' }}
+        enable-cache: ${{ inputs.pixi-add == '' }}
         cache-dependency-glob: |
           ${{ inputs.working-directory }}/pyproject.toml
           ${{ inputs.working-directory }}/uv.lock
 
-    - name: Install wheel into the pixi env
-      if: inputs.mode == 'library' && steps.backend.outputs.backend == 'pixi'
+    - name: Create target environment
+      id: target
+      if: inputs.mode == 'library'
       shell: bash
-      working-directory: ${{ inputs.working-directory }}
       env:
-        RUN: ${{ steps.pixi-run.outputs.run }}
-        WHEEL: ${{ steps.wheel.outputs.path }}
+        RUN: ${{ steps.pixi-env.outputs.run }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
       run: |
         set -euo pipefail
-        python=$($RUN python -c 'import sys; print(sys.executable)')
-        python="${python%$'\r'}"
-        uv pip install --python "$python" --no-deps --reinstall "$WHEEL"
+        if [ -n "$RUN" ]; then
+          target=$($RUN python -c 'import sys; print(sys.executable)')
+          target="${target%$'\r'}"
+        else
+          venv="${RUNNER_TEMP//\\//}/uv-env"
+          uv venv --python "$PYTHON_VERSION" "$venv"
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "$venv/Scripts" >>"$GITHUB_PATH"
+            target="$venv/Scripts/python.exe"
+          else
+            echo "$venv/bin" >>"$GITHUB_PATH"
+            target="$venv/bin/python"
+          fi
+          echo "VIRTUAL_ENV=$venv" >>"$GITHUB_ENV"
+        fi
+        echo "UV_PYTHON=$target" >>"$GITHUB_ENV"
+        echo "python=$target" >>"$GITHUB_OUTPUT"
 
-    - name: Install uv environment
-      if: inputs.mode == 'library' && steps.backend.outputs.backend == 'uv'
+    - name: Install wheel
+      if: inputs.mode == 'library'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
-        PYTHON_VERSION: ${{ inputs.python-version }}
+        TARGET: ${{ steps.target.outputs.python }}
         EXTRAS: ${{ inputs.extras }}
-        UV_LOCKED: ${{ inputs.uv-locked }}
+        GROUPS_INPUT: ${{ inputs.groups }}
+        LOCKED: ${{ steps.validate.outputs.locked }}
         WHEEL: ${{ steps.wheel.outputs.path }}
         COOLDOWN: ${{ inputs.cooldown }}
       run: |
         set -euo pipefail
-        extras="${EXTRAS//[[:space:]]/}"
-        venv="${RUNNER_TEMP//\\//}/uv-env"
-        uv venv --python "$PYTHON_VERSION" "$venv"
-        if [ "$RUNNER_OS" = Windows ]; then echo "$venv/Scripts" >>"$GITHUB_PATH"; else echo "$venv/bin" >>"$GITHUB_PATH"; fi
-        echo "VIRTUAL_ENV=$venv" >>"$GITHUB_ENV"
-        export VIRTUAL_ENV="$venv"
-        if [ "$UV_LOCKED" = true ]; then
-          [ -f uv.lock ] || { echo "::error::uv-locked is true but uv.lock is missing. Commit one or set uv-locked: false" >&2; exit 1; }
-          extra_args=()
-          IFS=',' read -ra extra_list <<<"$extras"
-          for extra in ${extra_list[@]+"${extra_list[@]}"}; do
-            [ -z "$extra" ] || extra_args+=(--extra "$extra")
+        IFS=$', \t\n' read -ra extra_list <<<"$EXTRAS" || true
+        IFS=$', \t\n' read -ra group_list <<<"$GROUPS_INPUT" || true
+        if [ "$LOCKED" = true ]; then
+          export_args=()
+          for group in ${group_list[@]+"${group_list[@]}"}; do
+            [ -z "$group" ] || export_args+=(--group "$group")
           done
-          UV_PROJECT_ENVIRONMENT="$venv" uv sync --locked --no-install-project ${extra_args[@]+"${extra_args[@]}"}
-          uv pip install --no-deps "$WHEEL"
+          for extra in ${extra_list[@]+"${extra_list[@]}"}; do
+            [ -z "$extra" ] || export_args+=(--extra "$extra")
+          done
+          requirements="${RUNNER_TEMP//\\//}/requirements.txt"
+          uv export --locked --no-emit-project --no-default-groups --format requirements.txt ${export_args[@]+"${export_args[@]}"} >"$requirements"
+          uv pip install --python "$TARGET" -r "$requirements"
+          uv pip install --python "$TARGET" --no-deps "$WHEEL"
         else
           [ -z "$COOLDOWN" ] || export UV_EXCLUDE_NEWER="$COOLDOWN"
-          uv pip install "$WHEEL${extras:+[$extras]}"
+          spec="$WHEEL"
+          extras=$(IFS=,; echo "${extra_list[*]-}")
+          [ -z "$extras" ] || spec="$WHEEL[$extras]"
+          group_args=()
+          for group in ${group_list[@]+"${group_list[@]}"}; do
+            [ -z "$group" ] || group_args+=(--group "$group")
+          done
+          uv pip install --python "$TARGET" "$spec" ${group_args[@]+"${group_args[@]}"}
         fi
 
     - name: Export RUN
       shell: bash
       env:
-        RUN: ${{ steps.pixi-run.outputs.run }}
+        RUN: ${{ steps.project-run.outputs.run || steps.pixi-env.outputs.run }}
       run: echo "RUN=$RUN" >>"$GITHUB_ENV"
