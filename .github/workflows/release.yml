@@ -180,9 +180,10 @@ jobs:
       MOSEKLM_LICENSE_FILE: ${{ secrets.MOSEKLM_LICENSE_FILE }}
       GUROBI_LIC: ${{ secrets.GUROBI_LIC }}
     with:
-      extras: ${{ fromJSON(inputs.test-inputs).extras || 'dev' }}
+      extras: ${{ fromJSON(inputs.test-inputs).extras == null && 'dev' || fromJSON(inputs.test-inputs).extras }}
+      groups: ${{ fromJSON(inputs.test-inputs).groups || '' }}
       pixi-add: ${{ fromJSON(inputs.test-inputs).pixi-add || '' }}
-      uv-locked: ${{ fromJSON(inputs.test-inputs).uv-locked == true }}
+      uv-locked: ${{ fromJSON(inputs.test-inputs)['uv-locked'] == null && 'auto' || format('{0}', fromJSON(inputs.test-inputs)['uv-locked']) || 'auto' }}
       cooldown: ${{ fromJSON(inputs.test-inputs).cooldown == null && '7d' || fromJSON(inputs.test-inputs).cooldown }}
       matrix: ${{ fromJSON(inputs.test-inputs).matrix || 'auto' }}
       python-versions: ${{ fromJSON(inputs.test-inputs).python-versions || '' }}
@@ -301,6 +302,9 @@ jobs:
           mode: library
           python-version: ${{ needs.build.outputs.python-version }}
           extras: ""
+          pixi-add: ${{ fromJSON(inputs.test-inputs).pixi-add || '' }}
+          uv-locked: 'false'
+          pixi-version: ${{ fromJSON(inputs.test-inputs).pixi-version || 'v0.81.0' }}
           wheel-dir: ${{ runner.temp }}/wheels
           working-directory: ${{ inputs.working-directory }}
       - env:

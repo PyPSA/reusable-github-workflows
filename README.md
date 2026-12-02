@@ -6,7 +6,7 @@ The workflows use composite actions in `.github/actions/`.
 
 | Workflow | Purpose |
 | --- | --- |
-| [`test.yml`](#testyml) | Test matrix in a pixi env (library mode or project mode). |
+| [`test.yml`](#testyml) | Test matrix in a uv venv, optionally with conda binaries, or in the repo's pixi env. |
 | [`release.yml`](#releaseyml) | Tag-to-release chain: prepare, test, build, TestPyPI, GitHub release, PyPI. |
 | [`benchmark.yml`](#benchmarkyml) | CodSpeed benchmarks, or a pytest-benchmark comparison of base and head. |
 | [`pypsa-eur.yml`](#pypsa-euryml) | Run PyPSA-Eur with the caller package at the current commit. |
@@ -43,24 +43,42 @@ updates:
 
 ## test.yml
 
-Runs the tests in a pixi env on a matrix of OS and Python versions (library mode) or pixi environments (project mode).
-Library mode builds a wheel with `hynek/build-and-inspect-python-package` and installs it with uv into a throwaway pixi env.
-Project mode starts when you set `pixi-task`. It uses the pixi manifest of the repo.
+Runs the tests on a matrix of OS and Python versions (library mode) or pixi environments (project mode).
+Library mode, the default, builds a wheel with `hynek/build-and-inspect-python-package` and tests it as users install it. Project mode (`pixi-task` set) runs a pixi task in the repo's pixi env as is.
+
+Library mode ignores pixi manifests. `pyproject.toml` is the only source of Python dependencies, and uv installs them from PyPI:
+
+- uv venv (default): a plain venv from `astral-sh/setup-uv`, on `PATH`, with `RUN` empty. uv installs the dependencies, `extras` and `groups`, then the wheel with `--no-deps`.
+- With `pixi-add`: a throwaway pixi env supplies Python and the listed conda packages, e.g. the `glpk` solver binary. uv still installs the Python dependencies and the wheel from PyPI into that env.
+
+Project mode uses the repo's pixi env from its lock file (`manifest-path`, `pixi-environments`). `extras`, `groups`, `uv-locked` and `cooldown` do not apply.
+
+`uv-locked` picks between a locked and a fresh install in library mode:
+
+- `auto` (default): locked on `pull_request`, fresh with the `cooldown` on every other event, so that PRs are not broken by unrelated releases and main and nightly runs see new dependency releases early. If `uv.lock` is missing, `auto` falls back to fresh with a notice.
+- `true`: always install from `uv.lock`. A missing `uv.lock` or a stale lock (out of date with `pyproject.toml`) fails the install.
+- `false`: always resolve fresh with the `cooldown`.
+
+`groups` installs [PEP 735](https://peps.python.org/pep-0735/) dependency groups next to `extras`. Only the listed groups are installed, not uv's default `dev` group.
+A repo that moved `dev` from an extra to a group sets `groups: dev` and `extras: ''`, because the locked install rejects an extra that `pyproject.toml` does not declare.
+
+uv runs at its latest release unless the repo pins `required-version` in `uv.toml` or `[tool.uv]`, so a CI failure that starts with a new uv release likely comes from uv.
 
 | Input | Type | Default | Description |
 | --- | --- | --- | --- |
-| `extras` | string | `dev` | Comma-separated extras to install with the wheel. |
-| `pixi-add` | string | | Space-separated conda-forge specs to add to the env, e.g. `glpk coin-or-cbc` or `openjdk>=22`. |
-| `uv-locked` | boolean | `false` | Install dependencies from `uv.lock` before the wheel. |
-| `cooldown` | string | `7d` | Ignore conda and PyPI releases newer than this age (library mode). Empty disables. `uv-locked` installs ignore it. |
+| `extras` | string | `dev` | Library mode: comma-separated extras to install with the wheel. |
+| `groups` | string | | Library mode: comma-separated dependency groups to install with the wheel. |
+| `pixi-add` | string | | Library mode: space-separated conda packages for a throwaway pixi env that supplies Python and the binaries, e.g. `glpk`. Empty uses a uv venv. |
+| `uv-locked` | string | `auto` | Library mode: `auto` (locked on `pull_request`, else fresh), `true` or `false`. See above. |
+| `cooldown` | string | `7d` | Library mode, fresh installs: ignore PyPI releases newer than this age. Empty disables. |
 | `matrix` | string | `auto` | `single`, `lean`, `full` or `auto` (`lean` on push and PR, `full` on schedule, dispatch and tags). |
-| `python-versions` | string | | JSON list that overrides the Python versions from the trove classifiers. |
+| `python-versions` | string | | Library mode: JSON list that overrides the Python versions from the trove classifiers. |
 | `os-full` | string | `["ubuntu-latest","macos-latest","windows-latest"]` | JSON list of runners for the full matrix. |
 | `pytest-args` | string | | Extra pytest arguments. |
 | `test-command` | string | | Command that replaces the default pytest command. |
 | `pixi-task` | string | | Pixi task to run. Setting it switches to project mode. |
 | `pixi-environments` | string | `["default"]` | Project mode: JSON list of pixi environments, or a regex such as `^py3`. |
-| `manifest-path` | string | | Project mode: path of the pixi manifest. |
+| `manifest-path` | string | | Project mode: path of the pixi manifest. Default `pixi.toml`, else `pyproject.toml` with a `[tool.pixi]` table. |
 | `pixi-version` | string | `v0.81.0` | Pixi version. |
 | `cache-path` | string | | Extra path to cache, e.g. cutouts. |
 | `cache-key` | string | | Key of the extra cache. |
@@ -82,7 +100,6 @@ jobs:
   test:
     uses: PyPSA/reusable-github-workflows/.github/workflows/test.yml@v1
     with:
-      pixi-add: glpk coin-or-cbc
       coverage: true
     permissions: {contents: read, id-token: write}
 ```
@@ -96,7 +113,7 @@ Runs the release chain for a tag push. The jobs are:
 1. `prepare` (only if `prepare-command` is set and `dry-run` is false). If the tag does not point at the prepare commit, the job runs the command, commits the changes with the PyPSA bot and moves the tag to the new commit. The new tag starts a new run. The first run then stops.
 2. `test`: calls `test.yml` with the values in `test-inputs`.
 3. `build`: builds the sdist and wheel (artifact `Packages-release`). The job fails if the wheel version is not the tag without the leading `v`. Use PEP 440 tags, for example `v1.2.0rc1`.
-4. `testpypi` and `smoke` (only if `testpypi: true`): upload to TestPyPI, then install the package from TestPyPI in a fresh env and run `smoke-command`. The install retries for up to 5 minutes.
+4. `testpypi` and `smoke` (only if `testpypi: true`): upload to TestPyPI, then install the package from TestPyPI in a fresh env and run `smoke-command`. The install retries for up to 5 minutes. The smoke env follows the repo, as in `test.yml`.
 5. `github-release`: creates the GitHub release. A tag with an `a`, `b` or `rc` suffix makes a pre-release.
 6. `publish` (only if `pypi: true`): uploads to PyPI with trusted publishing.
 
@@ -121,9 +138,9 @@ The output `ready` is `true` when all checks passed and the run is not a dry run
 | `dry-run` | boolean | `false` | Build and verify only. Skip the TestPyPI upload, the GitHub release and PyPI. |
 | `working-directory` | string | `.` | Directory of the package, relative to the repo root. |
 
-`test-inputs` takes the `test.yml` inputs as a JSON object. Use JSON strings for string inputs and JSON booleans for boolean inputs.
+`test-inputs` takes the `test.yml` inputs as a JSON object. Use JSON strings for string inputs (including `uv-locked`) and JSON booleans for boolean inputs.
 Use the same values as your test caller, so that you keep the test settings in one place.
-An empty string falls back to the `test.yml` default. Thus `"extras": ""` installs the `dev` extra.
+A missing key falls back to the `test.yml` default. An explicit `"extras": ""` installs no extra (use it after moving `dev` to `[dependency-groups]`), and `"uv-locked": ""` means `auto`.
 The nested `test.yml` uses the artifact suffix `-release-test`.
 
 ```yaml
@@ -137,7 +154,7 @@ jobs:
     with:
       prepare-command: pixi run update-data
       testpypi: true
-      test-inputs: '{"extras": "dev", "pixi-add": "openjdk>=22"}'
+      test-inputs: '{"extras": "dev", "uv-locked": "auto"}'
     permissions: {contents: write, id-token: write}
 ```
 
@@ -146,26 +163,28 @@ GitHub checks the permissions of all called jobs before the run starts.
 
 ## benchmark.yml
 
-Runs benchmarks in a library-mode pixi env. Set `mode` to one of:
+Runs benchmarks in a library-mode env, as in `test.yml`: a uv venv, or a throwaway pixi env with `pixi-add`. Set `mode` to one of:
 
 - `codspeed`: runs `pytest <benchmark-path> --codspeed` with `CodSpeedHQ/action`, once per mode in `codspeed-modes`.
   A walltime run on the `codspeed-macro` runner starts on non-PR events, and on PRs with the label `walltime-label`.
   The jobs use OIDC (`id-token: write`) and never block a merge (`continue-on-error`).
-  The `benchmarks` extra must contain `pytest-codspeed`.
+  The `benchmarks` extra (or a group in `groups`) must contain `pytest-codspeed`.
 - `compare`: on a PR, runs pytest-benchmark at the base commit and at the head commit on the same runner.
   The job writes `pytest-benchmark compare` to the step summary and to a sticky PR comment (same-repo PRs only).
   If you set `fail-threshold`, the job fails when a benchmark mean is slower by more than that percent.
   On other events, the job runs the head commit only and writes the summary.
-  The `benchmarks` extra must contain `pytest-benchmark`.
+  The `benchmarks` extra (or a group in `groups`) must contain `pytest-benchmark`.
 
 | Input | Type | Default | Description |
 | --- | --- | --- | --- |
 | `mode` | string | `codspeed` | `codspeed` (CodSpeed upload) or `compare` (pytest-benchmark, base vs head). |
 | `benchmark-path` | string | `benchmarks` | Benchmark directory, relative to working-directory. |
 | `extras` | string | `dev,benchmarks` | Comma-separated extras to install with the wheel. |
+| `groups` | string | | Comma-separated dependency groups to install with the wheel. |
+| `pixi-add` | string | | Space-separated conda packages for a throwaway pixi env that supplies Python and the binaries. Empty uses a uv venv. |
 | `python-version` | string | `3.13` | Python version of the benchmark env. |
-| `pixi-add` | string |  | Space-separated conda-forge specs to add to the env. |
-| `cooldown` | string | `7d` | Ignore conda and PyPI releases newer than this age. Empty disables. |
+| `uv-locked` | string | `auto` | `auto` (locked on `pull_request`, else fresh), `true` or `false`, as in `test.yml`. |
+| `cooldown` | string | `7d` | Fresh installs: ignore PyPI releases newer than this age. Empty disables. |
 | `pytest-args` | string |  | Extra pytest arguments. |
 | `codspeed-modes` | string | `["simulation","memory"]` | JSON list of CodSpeed modes for ubuntu-latest (codspeed mode only). |
 | `walltime-label` | string | `trigger:benchmark` | PR label that starts the walltime run on codspeed-macro. Non-PR events always run it (codspeed mode only). |
@@ -186,7 +205,6 @@ jobs:
     uses: PyPSA/reusable-github-workflows/.github/workflows/benchmark.yml@v1
     with:
       mode: codspeed
-      pixi-add: glpk coin-or-cbc
     permissions: {contents: read, pull-requests: write, id-token: write}
 ```
 

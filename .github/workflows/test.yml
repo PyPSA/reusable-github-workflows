@@ -7,18 +7,22 @@ on:
         type: string
         default: dev
         description: Comma-separated extras installed with the wheel (library mode).
+      groups:
+        type: string
+        default: ''
+        description: Comma-separated dependency groups installed with the wheel (library mode). Only these groups are installed.
       pixi-add:
         type: string
         default: ''
-        description: Space-separated conda specs added to the env (library mode).
+        description: Space-separated conda specs added to a throwaway pixi env that becomes the install target (library mode), e.g. "glpk gurobi::gurobi". Empty installs into a uv venv.
       uv-locked:
-        type: boolean
-        default: false
-        description: Install dependencies from uv.lock before the wheel (library mode).
+        type: string
+        default: auto
+        description: auto, true or false (library mode). true installs dependencies from uv.lock and fails on a stale lock, false resolves fresh. auto is true on pull_request events, falling back to false when uv.lock is missing.
       cooldown:
         type: string
         default: 7d
-        description: Ignore conda and PyPI releases newer than this age, e.g. 7d. Empty disables. uv-locked installs ignore it.
+        description: Ignore PyPI releases newer than this age, e.g. 7d (library mode, applies when the install resolves fresh, i.e. uv-locked false, or auto off pull_request). Empty disables.
       matrix:
         type: string
         default: auto
@@ -26,7 +30,7 @@ on:
       python-versions:
         type: string
         default: ''
-        description: JSON list of Python versions. Default from trove classifiers.
+        description: JSON list of Python versions (library mode). Default from trove classifiers.
       os-full:
         type: string
         default: '["ubuntu-latest","macos-latest","windows-latest"]'
@@ -46,11 +50,11 @@ on:
       pixi-environments:
         type: string
         default: '["default"]'
-        description: Project mode. JSON list of pixi environments or a regex matched against them.
+        description: pixi repos. JSON list of pixi environments or a regex matched against them.
       manifest-path:
         type: string
         default: ''
-        description: Project mode manifest, relative to working-directory.
+        description: pixi manifest, relative to working-directory. Default pixi.toml, else pyproject.toml with a [tool.pixi] table.
       pixi-version:
         type: string
         default: v0.81.0
@@ -131,21 +135,24 @@ jobs:
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
-          PIXI_TASK: ${{ inputs.pixi-task }}
+          PROJECT: ${{ inputs.pixi-task != '' }}
           PYTHON_VERSIONS: ${{ inputs.python-versions }}
           CLASSIFIERS: ${{ steps.baipp.outputs.supported_python_classifiers_json_array }}
           PIXI_ENVIRONMENTS: ${{ inputs.pixi-environments }}
           MANIFEST_PATH: ${{ inputs.manifest-path }}
         run: |
           set -euo pipefail
-          if [ -z "$PIXI_TASK" ]; then
+          if [ "$PROJECT" != true ]; then
             versions="${PYTHON_VERSIONS:-$CLASSIFIERS}"
           elif [[ "$PIXI_ENVIRONMENTS" == \[* ]]; then
             versions="$PIXI_ENVIRONMENTS"
           else
-            manifest_args=()
-            [ -z "$MANIFEST_PATH" ] || manifest_args=(--manifest-path "$MANIFEST_PATH")
-            versions=$(pixi info --json ${manifest_args[@]+"${manifest_args[@]}"} | jq -c --arg re "$PIXI_ENVIRONMENTS" '[.environments_info[].name | select(test($re))]')
+            manifest="$MANIFEST_PATH"
+            if [ -z "$manifest" ]; then
+              if [ -f pixi.toml ]; then manifest=pixi.toml; else manifest=pyproject.toml; fi
+            fi
+            [ -f "$manifest" ] || { echo "::error::manifest $manifest not found" >&2; exit 1; }
+            versions=$(pixi info --json --manifest-path "$manifest" | jq -c --arg re "$PIXI_ENVIRONMENTS" '[.environments_info[].name | select(test($re))]')
           fi
           jq -e 'type == "array" and length > 0' <<<"${versions:-null}" >/dev/null || { echo "::error::no Python versions or pixi environments found: '${versions:-}'" >&2; exit 1; }
           echo "versions=$versions" >>"$GITHUB_OUTPUT"
@@ -195,6 +202,7 @@ jobs:
           pixi-environment: ${{ inputs.pixi-task != '' && matrix.version || 'default' }}
           pixi-add: ${{ inputs.pixi-add }}
           extras: ${{ inputs.extras }}
+          groups: ${{ inputs.groups }}
           uv-locked: ${{ inputs.uv-locked }}
           cooldown: ${{ inputs.cooldown }}
           wheel-dir: ${{ runner.temp }}/packages
