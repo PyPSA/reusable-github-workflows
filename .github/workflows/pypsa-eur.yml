@@ -57,7 +57,7 @@ jobs:
       SNAKEMAKE_STORAGE_CACHED_HTTP_CACHE: ""
       SNAKEMAKE_STORAGE_CACHED_HTTP_SKIP_REMOTE_CHECKS: "1"
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - if: github.event_name == 'pull_request_target'
@@ -118,7 +118,7 @@ jobs:
           ref: ${{ inputs.pypsa-eur-ref }}
           path: pypsa-eur
           persist-credentials: false
-      - uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
         if: steps.gate.outputs.run == 'true'
         with:
           pixi-version: v0.81.0

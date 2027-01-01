@@ -72,7 +72,7 @@ jobs:
     outputs:
       legs: ${{ steps.legs.outputs.legs }}
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - if: github.event_name == 'pull_request_target'
@@ -112,7 +112,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.build.outputs.legs) }}
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         if: matrix.runner != 'codspeed-macro'
         with:
           egress-policy: audit
@@ -134,7 +134,7 @@ jobs:
           vars-json: ${{ toJSON(vars) }}
           vars-env: ${{ inputs.vars-env }}
           working-directory: ${{ inputs.working-directory }}
-      - uses: CodSpeedHQ/action@78102a468f96d8e0ccb92d0ec49425753fc42062 # v5.6.0
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         env:
           BENCHMARK_PATH: ${{ inputs.benchmark-path }}
           PYTEST_ARGS: ${{ inputs.pytest-args }}
@@ -159,7 +159,7 @@ jobs:
       EXTRAS: ${{ inputs.extras }}
       IS_PR: ${{ github.event_name == 'pull_request' }}
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - if: github.event_name == 'pull_request_target'
@@ -282,7 +282,7 @@ jobs:
             echo '```'
           } > "$report"
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
-      - uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+      - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         with:
           header: benchmark
